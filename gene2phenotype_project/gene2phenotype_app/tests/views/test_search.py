@@ -81,6 +81,62 @@ class SearchTests(TestCase):
         self.assertEqual(response.data["previous"], None)
         self.assertEqual(response.data["results"], self.expected_data)
 
+    def assert_panel_search(self, panel, expected_status):
+        record = self.expected_data[0]
+        stable_id = record["stable_id"]
+        searches = (
+            (None, record["gene"]),
+            ("gene", record["gene"]),
+            ("disease", record["disease"]),
+            ("phenotype", "HP:0033127"),
+            ("stable_id", stable_id),
+        )
+        for search_type, query in searches:
+            with self.subTest(panel=panel, type=search_type, status=expected_status):
+                params = {"query": query, "panel": panel}
+                if search_type:
+                    params["type"] = search_type
+                response = self.client.get(self.base_url_search, params)
+                self.assertEqual(response.status_code, expected_status)
+                if expected_status == 200:
+                    matches = [
+                        row
+                        for row in response.data["results"]
+                        if row["stable_id"] == stable_id
+                    ]
+                    self.assertEqual(len(matches), 1)
+                    self.assertIn(panel, matches[0]["panel"])
+
+    def test_panel_filter_ignores_soft_deleted_panel_link(self):
+        """Removing DD leaves G2P00001 searchable on Eye, not DD."""
+        link = LGDPanel.objects.get(
+            lgd__stable_id__stable_id="G2P00001", panel__name="DD"
+        )
+        self.assert_panel_search("DD", 200)
+        link.is_deleted = 1
+        link.save(update_fields=["is_deleted"])
+        self.assert_panel_search("DD", 404)
+        self.assert_panel_search("Eye", 200)
+
+    def test_panel_filter_invisible_panel_anonymous(self):
+        """Anonymous searches cannot match a record via a hidden panel."""
+        self.assert_panel_search("Eye", 200)
+        self.assert_panel_search("Ear", 404)
+
+    def test_panel_filter_invisible_panel_authenticated(self):
+        """Signed-in users can search a hidden panel only while its link is active."""
+        user = User.objects.get(email="user1@test.ac.uk")
+        token = RefreshToken.for_user(user).access_token
+        self.client.cookies[settings.SIMPLE_JWT["AUTH_COOKIE"]] = str(token)
+
+        link = LGDPanel.objects.get(
+            lgd__stable_id__stable_id="G2P00001", panel__name="Ear"
+        )
+        self.assert_panel_search("Ear", 200)
+        link.is_deleted = 1
+        link.save(update_fields=["is_deleted"])
+        self.assert_panel_search("Ear", 404)
+
     def test_search_pagination_preserves_filters_and_returns_all_records(self):
         """Follow three pages without losing filters, records or total counts."""
         template = LocusGenotypeDisease.objects.get(stable_id__stable_id="G2P00001")
