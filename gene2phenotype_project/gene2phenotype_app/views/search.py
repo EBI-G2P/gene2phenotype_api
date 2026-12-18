@@ -275,7 +275,14 @@ class SearchView(BaseView):
         options_query = Q()
 
         if search_panel:
-            options_query &= Q(lgdpanel__panel__name=search_panel)
+            # The panel link must be active (and visible for anonymous users)
+            panel_query = Q(
+                lgdpanel__panel__name=search_panel,
+                lgdpanel__is_deleted=0,
+            )
+            if not user.is_authenticated:
+                panel_query &= Q(lgdpanel__panel__is_visible=1)
+            options_query &= panel_query
 
         if search_genotype:
             options_query &= Q(genotype__value=search_genotype)
