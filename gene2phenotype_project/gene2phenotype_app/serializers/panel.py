@@ -1,10 +1,12 @@
 from rest_framework import serializers
 from django.db import IntegrityError
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q, FilteredRelation
 from typing import Optional
 from datetime import date
 
 from ..models import Panel, LGDPanel, Attrib
+from ..services.panels import assign_panels
 
 
 class PanelCreateSerializer(serializers.ModelSerializer):
@@ -345,30 +347,14 @@ class LGDPanelSerializer(serializers.ModelSerializer):
                 {"error": f"Invalid panel name '{panel_name}'"}
             )
 
+        panel = panel_obj.get()
         try:
-            lgd_panel_obj = LGDPanel.objects.get(panel=panel_obj.first().id, lgd=lgd.id)
-
-        except LGDPanel.DoesNotExist:
-            # Create LGDPanel
-            lgd_panel_obj = LGDPanel.objects.create(
-                lgd=lgd, panel=panel_obj.first(), is_deleted=0
+            result = assign_panels(
+                lgd, [panel], actor=self.context.get("user"), reject_existing=True,
             )
-
-        else:
-            # The LGDPanel exists
-            # If not deleted then the entry already exists
-            if lgd_panel_obj.is_deleted == 0:
-                raise serializers.ValidationError(
-                    {
-                        "error": f"G2P entry {lgd.stable_id.stable_id} is already linked to panel {panel_name}"
-                    }
-                )
-            else:
-                # If deleted then update to not deleted
-                lgd_panel_obj.is_deleted = 0
-                lgd_panel_obj.save()
-
-        return lgd_panel_obj
+        except DjangoValidationError as error:
+            raise serializers.ValidationError({"error": error.messages[0]})
+        return next(row for row in result.memberships if row.panel_id == panel.pk)
 
     class Meta:
         model = LGDPanel

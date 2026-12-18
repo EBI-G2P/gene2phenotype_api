@@ -17,3 +17,4 @@ from .MinedPublications import check_mined_publication_status
 from .SimilarRecords import get_similar_records, get_records_with_publication_overlap
 
 from .DeletedRecords import check_deleted_records
+from .Panels import check_panel_memberships

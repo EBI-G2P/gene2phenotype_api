@@ -8,6 +8,11 @@ from gene2phenotype_app.models import (
     LGDComment,
     LGDPublication,
     LGDPublicationComment,
+    CurationData,
+    LGDPanel,
+    Panel,
+    Publication,
+    UserPanel,
 )
 
 
@@ -537,6 +542,59 @@ class LGDAddCurationEndpoint(TestCase):
             "The following mandatory fields are missing: disease, publication, panel, allelic_requirement, molecular_mechanism, variant_consequences",
         )
 
+    def publish_with_inherited_panels(self, include_parent=False):
+        self.login_user()
+        parent = Panel.objects.create(
+            name="Immunology", description="Immune disorders", is_visible=1
+        )
+        child = Panel.objects.create(
+            name="Immunodeficiencies",
+            description="Cellular and humoral immunodeficiencies",
+            is_visible=1,
+            parent_panel=parent,
+        )
+        UserPanel.objects.create(user=self.user, panel=child)
+        selection = [child.description]
+        if include_parent:
+            UserPanel.objects.create(user=self.user, panel=parent)
+            selection.append(parent.description)
+        # This integration test exercises publication without a live literature lookup.
+        Publication.objects.get_or_create(
+            pmid=1, defaults={"title": "Panel test publication", "year": 1975}
+        )
+        response = self.client.post(
+            self.url_add_curation,
+            self.get_publishable_curation_payload(panels=selection),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        stable_id = response.json()["result"]
+        draft = CurationData.objects.get(stable_id__stable_id=stable_id)
+        self.assertEqual(draft.json_data["panels"], selection)
+        response = self.client.post(
+            reverse("publish_record", kwargs={"stable_id": stable_id})
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(
+            set(
+                LGDPanel.objects.filter(
+                    lgd__stable_id__stable_id=stable_id,
+                    is_deleted=0,
+                ).values_list("panel_id", flat=True)
+            ),
+            {parent.pk, child.pk},
+        )
+        if not include_parent:
+            self.assertFalse(
+                UserPanel.objects.filter(user=self.user, panel=parent).exists()
+            )
+
+    def test_publish_child_without_parent_permission_adds_parent(self):
+        self.publish_with_inherited_panels()
+
+    def test_publish_explicit_child_and_parent_succeeds(self):
+        self.publish_with_inherited_panels(include_parent=True)
+
     def test_publish_success(self):
         """
         Test successful call to publish a record
@@ -591,9 +649,7 @@ class LGDAddCurationEndpoint(TestCase):
 
         lgd_comments = LGDComment.objects.filter(lgd=lgd_obj, is_deleted=0)
         self.assertEqual(len(lgd_comments), 2)
-        self.assertFalse(
-            lgd_comments.filter(comment__contains="reviewed by").exists()
-        )
+        self.assertFalse(lgd_comments.filter(comment__contains="reviewed by").exists())
 
     def test_publish_junior_curator_record_adds_review_comment(self):
         """
@@ -646,9 +702,7 @@ class LGDAddCurationEndpoint(TestCase):
             lgd=lgd_obj,
             is_deleted=0,
             is_public=0,
-            comment=(
-                "Record created by Elisa Stevens and reviewed by Test User5."
-            ),
+            comment=("Record created by Elisa Stevens and reviewed by Test User5."),
         )
         self.assertEqual(review_comment.user.email, "user5@test.ac.uk")
 

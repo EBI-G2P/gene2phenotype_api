@@ -2,6 +2,7 @@ from rest_framework import serializers
 from drf_spectacular.helpers import lazy_serializer
 from drf_spectacular.utils import extend_schema_field
 from django.db import IntegrityError, transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Prefetch, F
 from django.conf import settings
 from typing import Any, Optional
@@ -38,6 +39,7 @@ from .mined_publication import LGDMinedPublicationSerializer
 from .locus import LocusSerializer
 from .disease import DiseaseSerializer
 from .panel import LGDPanelSerializer
+from ..services.panels import assign_panels
 
 from ..utils import (
     validate_genotype_for_locus,
@@ -808,6 +810,7 @@ class LocusGenotypeDiseaseSerializer(serializers.ModelSerializer):
 
         return has_common
 
+    @transaction.atomic
     def create(self, data, disease_obj, publications_list):
         """
         Method to create a G2P record (LGD record).
@@ -888,7 +891,8 @@ class LocusGenotypeDiseaseSerializer(serializers.ModelSerializer):
                 date_review=get_date_now(),
             )
 
-            # Insert panels
+            # Resolve the complete selection before assigning ancestors and deduplicating.
+            panel_objects = []
             for panel in panels:
                 try:
                     # Get name from description
@@ -898,17 +902,11 @@ class LocusGenotypeDiseaseSerializer(serializers.ModelSerializer):
                         {"error": f"Invalid panel {panel}"}
                     )
                 else:
-                    data_panel = {"name": panel_obj.name}
-
-                    # The LGDPanelSerializer fetches the object LGD from its context
-                    lgd_panel_serializer = LGDPanelSerializer(
-                        data=data_panel, context={"lgd": lgd_obj}
-                    )
-
-                    # Validate the input data
-                    if lgd_panel_serializer.is_valid(raise_exception=True):
-                        # Save the lgd-panel data, which will call the create method
-                        lgd_panel_serializer.save()
+                    panel_objects.append(panel_obj)
+            try:
+                assign_panels(lgd_obj, panel_objects, actor=self.context.get("user"))
+            except DjangoValidationError as error:
+                raise serializers.ValidationError({"error": error.messages[0]})
 
             # Insert LGD-publications
             # The publication should be already stored in the db but

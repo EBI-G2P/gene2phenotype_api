@@ -4,6 +4,7 @@ import textwrap
 from datetime import datetime
 
 from django.db import transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
@@ -43,6 +44,7 @@ from gene2phenotype_app.serializers import (
 )
 
 from ..utils import get_date_now
+from ..services.panels import remove_panel
 from .base import (
     BaseAPIView,
     CustomPermissionAPIView,
@@ -390,6 +392,10 @@ class LGDEditPanel(CustomPermissionAPIView):
 
         Input example:
                     { "name": "DD" }
+
+        Assigns configured ancestor panels automatically. The response retains
+        the success message and includes all active panels as
+        {"message": "...", "panels": [{"name": "...", "description": "..."}]}.
         """
         user = self.request.user
 
@@ -424,16 +430,22 @@ class LGDEditPanel(CustomPermissionAPIView):
         )
 
         serializer_class = LGDPanelSerializer(
-            data={"name": panel_name_input}, context={"lgd": lgd}
+            data={"name": panel_name_input}, context={"lgd": lgd, "user": user_obj}
         )
 
         if serializer_class.is_valid():
             serializer_class.save()
             # Update the 'date_review' of the LocusGenotypeDisease obj
             lgd.date_review = get_date_now()
-            lgd.save_without_historical_record()
+            lgd.save_without_historical_record(update_fields=["date_review"])
             response = Response(
-                {"message": "Panel added to the G2P entry successfully."},
+                {
+                    "message": "Panel added to the G2P entry successfully.",
+                    "panels": LGDPanelSerializer(
+                        LGDPanel.objects.filter(lgd=lgd, is_deleted=0)
+                        .select_related("panel").order_by("panel_id"), many=True,
+                    ).data,
+                },
                 status=status.HTTP_201_CREATED,
             )
         else:
@@ -446,7 +458,9 @@ class LGDEditPanel(CustomPermissionAPIView):
     @transaction.atomic
     def patch(self, request, stable_id, panel=None):
         """
-        This method deletes the LGD-panel
+        Soft delete a panel assignment. Reject removing the last panel or an
+        ancestor still required by another active assignment. Removing a child
+        keeps its ancestors assigned.
         """
 
         if not panel:
@@ -477,31 +491,17 @@ class LGDEditPanel(CustomPermissionAPIView):
             LocusGenotypeDisease, stable_id__stable_id=stable_id, is_deleted=0
         )
 
-        # Check if G2P entry has more than 1 panel
-        queryset_all_panels = LGDPanel.objects.filter(lgd=lgd_obj, is_deleted=0)
-
-        if len(queryset_all_panels) == 1:
-            return Response(
-                {"error": f"Can not delete panel '{panel}' for ID '{stable_id}'"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         try:
-            lgd_panel_obj = LGDPanel.objects.get(
-                lgd=lgd_obj, panel=panel_obj, is_deleted=0
-            )
-        except LGDPanel.DoesNotExist:
+            remove_panel(lgd_obj, panel_obj, actor=user_obj)
+        except DjangoValidationError as error:
             return Response(
-                {"error": f"Panel '{panel}' does not exist for ID '{stable_id}'"},
+                {"error": error.messages[0]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         else:
-            # Set panel to deleted
-            lgd_panel_obj.is_deleted = 1
-            lgd_panel_obj.save()
             # The panel was deleted successfully - update the date of last update in the record table
             lgd_obj.date_review = get_date_now()
-            lgd_obj.save_without_historical_record()
+            lgd_obj.save_without_historical_record(update_fields=["date_review"])
             return Response(
                 {
                     "message": f"Panel '{panel}' successfully deleted for ID '{stable_id}'"
