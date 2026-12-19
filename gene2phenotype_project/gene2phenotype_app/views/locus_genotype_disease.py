@@ -3,12 +3,14 @@ import textwrap
 from typing import List, Type
 
 from django.db import IntegrityError, transaction
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Model, QuerySet
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiExample, OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from gene2phenotype_app.models import (
@@ -52,6 +54,7 @@ from gene2phenotype_app.serializers import (
 )
 
 from ..utils import get_date_now
+from ..services.panels import merge_panel_memberships
 from .base import (
     BaseAPIView,
     BaseUpdate,
@@ -1972,6 +1975,16 @@ def MergeRecords(request):
 
                     # Loop through the records to be merged into 'lgd_obj_keep'
                     with transaction.atomic():
+                        # Lock every participating record before moving related data.
+                        locked_records = list(
+                            LocusGenotypeDisease.objects.select_for_update()
+                            .filter(stable_id__stable_id__in=[final_g2p_id, *g2p_ids], is_deleted=0)
+                            .order_by("pk")
+                        )
+                        lgd_obj_keep = next(
+                            (obj for obj in locked_records if obj.stable_id.stable_id == final_g2p_id),
+                            None,
+                        )
                         for g2p_id in g2p_ids:
                             try:
                                 lgd_obj = LocusGenotypeDisease.objects.get(
@@ -1980,6 +1993,8 @@ def MergeRecords(request):
                             except LocusGenotypeDisease.DoesNotExist:
                                 errors.append({"error": f"Invalid G2P record {g2p_id}"})
                             else:
+                                if lgd_obj_keep is None:
+                                    continue
                                 # Run checks before the update
                                 # Check if the genes are the same
                                 if lgd_obj_keep.locus != lgd_obj.locus:
@@ -2030,9 +2045,12 @@ def MergeRecords(request):
                                         lgd_obj_keep,
                                         ["evidence", "publication"],
                                     )
-                                    move_related_objects(
-                                        LGDPanel, lgd_obj, lgd_obj_keep, ["panel"]
-                                    )
+                                    try:
+                                        merge_panel_memberships(
+                                            lgd_obj, lgd_obj_keep, actor=request.user,
+                                        )
+                                    except DjangoValidationError as error:
+                                        raise ValidationError({"error": error.messages[0]})
                                     # Variant gencc consequence has support - do not include the support in the check
                                     move_related_objects(
                                         LGDVariantGenccConsequence,
@@ -2128,6 +2146,7 @@ def add_disease_synonym_to_keep_record(lgd_obj: Model, lgd_obj_keep: Model) -> N
 
 
 @extend_schema(exclude=True)
+@transaction.atomic
 def delete_lgd_record(lgd_obj: Model) -> None:
     """
     Method to delete the record from the main table and the data linked to it.
@@ -2136,6 +2155,10 @@ def delete_lgd_record(lgd_obj: Model) -> None:
     Args:
         lgd_obj (Model): Record to be deleted
     """
+    lgd_obj = LocusGenotypeDisease.objects.select_for_update().get(pk=lgd_obj.pk)
+    if lgd_obj.is_deleted:
+        return
+
     # Delete lgd-cross cutting modifiers
     for ccm in LGDCrossCuttingModifier.objects.filter(lgd=lgd_obj, is_deleted=0):
         ccm.is_deleted = 1

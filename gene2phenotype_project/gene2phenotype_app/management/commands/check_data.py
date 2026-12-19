@@ -13,6 +13,7 @@ from .datachecks import (
     get_records_with_publication_overlap,
     get_similar_records,
     check_deleted_records,
+    check_panel_memberships,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,9 @@ class Command(BaseCommand):
         records_overlap_threshold = 0.6  # Set the threshold for publication overlap
 
         print("Running data checks...")
+
+        for error in check_panel_memberships():
+            logger.error(error)
 
         publication_families_errors = check_publication_families()
         for error in publication_families_errors:

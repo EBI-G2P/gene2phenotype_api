@@ -1,4 +1,5 @@
 from django.db import models
+from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from simple_history.models import HistoricalRecords
@@ -37,7 +38,7 @@ class CurationData(models.Model):
     session_name = models.CharField(max_length=100, null=False, unique=True)
     json_data = models.JSONField(null=False)
     gene_symbol = models.CharField(max_length=50, null=False, default=None)
-    status = models.CharField(max_length=50, default="manual") # manual or automatic
+    status = models.CharField(max_length=50, default="manual")  # manual or automatic
     history = HistoricalRecords()
 
     class Meta:
@@ -603,6 +604,30 @@ class Panel(models.Model):
         max_length=255, null=False, default="before_G2P_2025"
     )  # default was added because this is the default settings for django when changing from null=True to null=False
     is_visible = models.SmallIntegerField(null=False)
+    parent_panel = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="subpanels",
+    )
+
+    def clean(self):
+        super().clean()
+        seen = {self.pk} if self.pk is not None else set()
+        parent_id = self.parent_panel_id
+        while parent_id is not None:
+            if parent_id in seen:
+                raise ValidationError(
+                    {"parent_panel": "Panel hierarchy contains a cycle."}
+                )
+            seen.add(parent_id)
+            try:
+                parent_id = Panel.objects.values_list("parent_panel_id", flat=True).get(
+                    pk=parent_id
+                )
+            except Panel.DoesNotExist:
+                raise ValidationError({"parent_panel": "Parent panel does not exist."})
 
     def __str__(self):
         return str(self.name)
@@ -775,7 +800,7 @@ class LGDMinedPublication(models.Model):
     score = models.CharField(max_length=50, null=True, default=None)
     score_comment = models.TextField(null=True, default=None)
     history = HistoricalRecords()
- 
+
     class Meta:
         db_table = "lgd_mined_publication"
         unique_together = ["lgd", "mined_publication"]
@@ -785,7 +810,9 @@ class LGDMinedPublication(models.Model):
                 name="status_valid",
             ),
             models.CheckConstraint(
-                condition=Q(score__in=["high", "medium", "low", "disputed", "N/A", None]),
+                condition=Q(
+                    score__in=["high", "medium", "low", "disputed", "N/A", None]
+                ),
                 name="score_valid",
             ),
         ]
@@ -896,6 +923,7 @@ class LGDReviewItem(models.Model):
             models.Index(fields=["status"]),
         ]
 
+
 ###################
 
 
@@ -928,5 +956,6 @@ class LGDMutationConsequenceFlag(models.Model):
 
     class Meta:
         db_table = "lgd_mutation_consequence_flag"
+
 
 ###################
