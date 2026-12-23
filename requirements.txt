@@ -19,7 +19,7 @@ referencing==0.37.0
 requests==2.33.1
 rpds-py==0.30.0
 setuptools==84.1.0
-sqlparse==0.6.0
+sqlparse==0.6.1
 urllib3==2.8.0
 wheel==0.46.3
 whitenoise==6.12.0
